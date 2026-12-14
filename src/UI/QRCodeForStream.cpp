@@ -2,6 +2,7 @@
 
 #include <string>
 #include <string_view>
+#include <chrono>
 
 #include <ReadBarcode.h>
 #include <BarcodeFormat.h>
@@ -65,6 +66,7 @@ void QRCodeForStream::LoginOfficial()
         }
         if (pAVPacket->stream_index != videoStreamIndex)
         {
+            av_packet_unref(pAVPacket);
             continue;
         }
         avcodec_send_packet(pAVCodecContext, pAVPacket);
@@ -76,17 +78,47 @@ void QRCodeForStream::LoginOfficial()
         }
         while (avcodec_receive_frame(pAVCodecContext, pAVFrame) == 0)
         {
-            cv::Mat img(videoStreamHeight, videoStreamWidth, CV_8UC3);
-            uint8_t* dstData[1] = { img.data };
-            const int dstLinesize[1] = { static_cast<int>(img.step) };
-            sws_scale(pSwsContext, pAVFrame->data, pAVFrame->linesize, 0, pAVFrame->height,
-                      dstData, dstLinesize);
+            // Drop frames instead of queueing them: decoding must stay at the
+            // live edge. Only submit a QR scan when the previous one finished
+            // and at most ~14 times per second.
+            const long long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count();
+            if (m_scanBusy.load() || nowMs - m_lastScanMs.load() < 70)
+            {
+                continue;
+            }
+            // QR codes only need luminance. Copying the Y plane avoids a
+            // full-frame BGR conversion on every frame (the old bottleneck).
+            cv::Mat img;
+            if (pAVFrame->format == AV_PIX_FMT_YUV420P || pAVFrame->format == AV_PIX_FMT_YUVJ420P ||
+                pAVFrame->format == AV_PIX_FMT_NV12)
+            {
+                img = cv::Mat(pAVFrame->height, pAVFrame->width, CV_8UC1,
+                              pAVFrame->data[0], pAVFrame->linesize[0])
+                          .clone();
+            }
+            else
+            {
+                img.create(videoStreamHeight, videoStreamWidth, CV_8UC1);
+                uint8_t* dstData[1] = { img.data };
+                const int dstLinesize[1] = { static_cast<int>(img.step) };
+                sws_scale(pSwsContext, pAVFrame->data, pAVFrame->linesize, 0, pAVFrame->height,
+                          dstData, dstLinesize);
+            }
+            m_lastScanMs.store(nowMs);
+            m_scanBusy.store(true);
 #ifndef SHOW
             cv::imshow("Video_Stream", img);
             cv::waitKey(1);
 #endif
-            threadPool.tryStart([&, img = std::move(img)]() {
-                auto result = ZXing::ReadBarcode({ img.data, img.cols, img.rows, ZXing::ImageFormat::BGR, static_cast<int>(img.step) },
+            const bool started = threadPool.tryStart([&, img = std::move(img)]() {
+                struct BusyGuard
+                {
+                    std::atomic<bool>& flag;
+                    ~BusyGuard() { flag.store(false); }
+                } busyGuard{ m_scanBusy };
+                auto result = ZXing::ReadBarcode({ img.data, img.cols, img.rows, ZXing::ImageFormat::Lum, static_cast<int>(img.step) },
                                                  ZXing::ReaderOptions()
                                                      .setFormats(ZXing::BarcodeFormat::QRCode)
                                                      .setBinarizer(ZXing::Binarizer::FixedThreshold));
@@ -106,6 +138,15 @@ void QRCodeForStream::LoginOfficial()
                 {
                     return;
                 }
+                if (m_failedTicket == ticket &&
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                            .count() -
+                            m_failedAtMs <
+                        2000)
+                {
+                    return;
+                }
                 if (mtx.try_lock())
                 {
                     if (!m_stop.load())
@@ -121,21 +162,36 @@ void QRCodeForStream::LoginOfficial()
                         nlohmann::json config = nlohmann::json::parse(m_config->getConfig());
                         if (config["auto_login"])
                         {
-                            continueLastLogin();
+                            if (continueLastLogin())
+                            {
+                                stop();
+                            }
+                            // confirm failed: keep monitoring for the next QR
                         }
                         else
                         {
                             Q_EMIT loginConfirm(gameType, false);
+                            stop();
                         }
                     }
                     else
                     {
+                        // Already used / expired QR: do not stop, do not block
+                        // on a dialog. Remember it briefly so we do not hammer
+                        // the API with the same ticket every frame.
+                        m_failedTicket = ticket;
+                        m_failedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now().time_since_epoch())
+                                           .count();
                         Q_EMIT loginResults(ScanRet::FAILURE_1);
                     }
-                    stop();
                     mtx.unlock();
                 }
             });
+            if (!started)
+            {
+                m_scanBusy.store(false);
+            }
         }
         av_frame_unref(pAVFrame);
         av_packet_unref(pAVPacket);
@@ -153,6 +209,7 @@ void QRCodeForStream::LoginBH3BiliBili()
         }
         if (pAVPacket->stream_index != videoStreamIndex)
         {
+            av_packet_unref(pAVPacket);
             continue;
         }
         avcodec_send_packet(pAVCodecContext, pAVPacket);
@@ -165,17 +222,47 @@ void QRCodeForStream::LoginBH3BiliBili()
 
         while (avcodec_receive_frame(pAVCodecContext, pAVFrame) == 0)
         {
-            cv::Mat img(videoStreamHeight, videoStreamWidth, CV_8UC3);
-            uint8_t* dstData[1] = { img.data };
-            const int dstLinesize[1] = { static_cast<int>(img.step) };
-            sws_scale(pSwsContext, pAVFrame->data, pAVFrame->linesize, 0, pAVFrame->height,
-                      dstData, dstLinesize);
+            // Drop frames instead of queueing them: decoding must stay at the
+            // live edge. Only submit a QR scan when the previous one finished
+            // and at most ~14 times per second.
+            const long long nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count();
+            if (m_scanBusy.load() || nowMs - m_lastScanMs.load() < 70)
+            {
+                continue;
+            }
+            // QR codes only need luminance. Copying the Y plane avoids a
+            // full-frame BGR conversion on every frame (the old bottleneck).
+            cv::Mat img;
+            if (pAVFrame->format == AV_PIX_FMT_YUV420P || pAVFrame->format == AV_PIX_FMT_YUVJ420P ||
+                pAVFrame->format == AV_PIX_FMT_NV12)
+            {
+                img = cv::Mat(pAVFrame->height, pAVFrame->width, CV_8UC1,
+                              pAVFrame->data[0], pAVFrame->linesize[0])
+                          .clone();
+            }
+            else
+            {
+                img.create(videoStreamHeight, videoStreamWidth, CV_8UC1);
+                uint8_t* dstData[1] = { img.data };
+                const int dstLinesize[1] = { static_cast<int>(img.step) };
+                sws_scale(pSwsContext, pAVFrame->data, pAVFrame->linesize, 0, pAVFrame->height,
+                          dstData, dstLinesize);
+            }
+            m_lastScanMs.store(nowMs);
+            m_scanBusy.store(true);
 #ifndef SHOW
             cv::imshow("Video_Stream", img);
             cv::waitKey(1);
 #endif
-            threadPool.tryStart([&, img = std::move(img)]() {
-                auto result = ZXing::ReadBarcode({ img.data, img.cols, img.rows, ZXing::ImageFormat::BGR, static_cast<int>(img.step) },
+            const bool started = threadPool.tryStart([&, img = std::move(img)]() {
+                struct BusyGuard
+                {
+                    std::atomic<bool>& flag;
+                    ~BusyGuard() { flag.store(false); }
+                } busyGuard{ m_scanBusy };
+                auto result = ZXing::ReadBarcode({ img.data, img.cols, img.rows, ZXing::ImageFormat::Lum, static_cast<int>(img.step) },
                                                  ZXing::ReaderOptions()
                                                      .setFormats(ZXing::BarcodeFormat::QRCode)
                                                      .setBinarizer(ZXing::Binarizer::FixedThreshold));
@@ -193,6 +280,15 @@ void QRCodeForStream::LoginBH3BiliBili()
                 {
                     return;
                 }
+                if (m_failedTicket == ticket &&
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                            .count() -
+                            m_failedAtMs <
+                        2000)
+                {
+                    return;
+                }
                 if (mtx.try_lock())
                 {
                     if (!m_stop.load())
@@ -206,21 +302,32 @@ void QRCodeForStream::LoginBH3BiliBili()
                         nlohmann::json config = nlohmann::json::parse(m_config->getConfig());
                         if (config["auto_login"])
                         {
-                            continueLastLogin();
+                            if (continueLastLogin())
+                            {
+                                stop();
+                            }
                         }
                         else
                         {
                             Q_EMIT loginConfirm(GameType::Honkai3_BiliBili, false);
+                            stop();
                         }
                     }
                     else
                     {
+                        m_failedTicket = ticket;
+                        m_failedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now().time_since_epoch())
+                                           .count();
                         Q_EMIT loginResults(ret);
                     }
-                    stop();
                     mtx.unlock();
                 }
             });
+            if (!started)
+            {
+                m_scanBusy.store(false);
+            }
         }
         av_frame_unref(pAVFrame);
         av_packet_unref(pAVPacket);
@@ -245,12 +352,16 @@ void QRCodeForStream::setUrl(const std::string& url, const std::map<std::string,
     {
         av_dict_set(&pAvdictionary, it.first.c_str(), it.second.c_str(), 0);
     }
+    // Stay at the live edge: no input buffering, minimal probing.
+    av_dict_set(&pAvdictionary, "fflags", "nobuffer", 0);
+    av_dict_set(&pAvdictionary, "flags", "low_delay", 0);
     av_dict_set(&pAvdictionary, "max_delay", "0", 0);
-    av_dict_set(&pAvdictionary, "probesize", "1024", 0);
-    av_dict_set(&pAvdictionary, "packetsize", "128", 0);
-    av_dict_set(&pAvdictionary, "rtbufsize", "0", 0);
-    av_dict_set(&pAvdictionary, "delay", "0", 0);
-    av_dict_set(&pAvdictionary, "buffer_size", "1000", 0);
+    av_dict_set(&pAvdictionary, "analyzeduration", "0", 0);
+    av_dict_set(&pAvdictionary, "probesize", "32768", 0);
+    av_dict_set(&pAvdictionary, "rw_timeout", "5000000", 0);
+    av_dict_set(&pAvdictionary, "reconnect", "1", 0);
+    av_dict_set(&pAvdictionary, "reconnect_streamed", "1", 0);
+    av_dict_set(&pAvdictionary, "reconnect_delay_max", "2", 0);
 }
 
 auto QRCodeForStream::init() -> bool
@@ -289,6 +400,9 @@ auto QRCodeForStream::init() -> bool
     }
     pAVCodecContext = avcodec_alloc_context3(decoder);
     avcodec_parameters_to_context(pAVCodecContext, videoStream->codecpar);
+    pAVCodecContext->flags |= AV_CODEC_FLAG_LOW_DELAY;
+    pAVCodecContext->thread_count = 2;
+    pAVCodecContext->thread_type = FF_THREAD_SLICE;
     if (avcodec_open2(pAVCodecContext, decoder, NULL) < 0)
     {
         std::cerr << "Error opening codec" << std::endl;
@@ -297,13 +411,13 @@ auto QRCodeForStream::init() -> bool
     setStreamHW();
     pSwsContext = sws_getContext(
         pAVCodecContext->width, pAVCodecContext->height, pAVCodecContext->pix_fmt,
-        videoStreamWidth, videoStreamHeight, AV_PIX_FMT_BGR24, SWS_BILINEAR, NULL, NULL, NULL);
+        videoStreamWidth, videoStreamHeight, AV_PIX_FMT_GRAY8, SWS_FAST_BILINEAR, NULL, NULL, NULL);
     pAVPacket = av_packet_alloc();
     pAVFrame = av_frame_alloc();
     return true;
 }
 
-void QRCodeForStream::continueLastLogin()
+bool QRCodeForStream::continueLastLogin()
 {
     switch (servertype)
     {
@@ -313,26 +427,24 @@ void QRCodeForStream::continueLastLogin()
         if (!QRCodeLogin<QRLoginAction::Scan>(stoken, mid, passportUrl))
         {
             Q_EMIT loginResults(ScanRet::FAILURE_2);
-            break;
+            return false;
         }
         if (QRCodeLogin<QRLoginAction::Confirm>(stoken, mid, passportUrl))
         {
             Q_EMIT loginResults(ScanRet::SUCCESS);
+            return true;
         }
-        else
-        {
-            Q_EMIT loginResults(ScanRet::FAILURE_2);
-        }
+        Q_EMIT loginResults(ScanRet::FAILURE_2);
+        return false;
     }
-    break;
     case BH3_BiliBili:
     {
         ret = scanConfirm(lastTicket, uid, stoken, m_name);
         Q_EMIT loginResults(ret);
+        return ret == ScanRet::SUCCESS;
     }
-    break;
     default:
-        break;
+        return false;
     }
 }
 

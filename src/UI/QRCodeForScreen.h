@@ -23,7 +23,7 @@ public:
     void setLoginInfo1(const std::string& uid, const std::string& mid, const std::string& token);
     void setLoginInfo(const std::string& uid, const std::string& stoken, const std::string& name);
     void setServerType(const ServerType servertype);
-    void continueLastLogin();
+    bool continueLastLogin();
     void run();
     void stop();
 

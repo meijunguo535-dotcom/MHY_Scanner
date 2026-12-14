@@ -8,6 +8,7 @@
 #include <QRegularExpressionValidator>
 #include <QStringList>
 #include <QClipboard>
+#include <QStatusBar>
 
 #include "MhyApi.hpp"
 #include "BSGameSDK.hpp"
@@ -313,9 +314,23 @@ void WindowMain::showEvent(QShowEvent* event)
 
 void WindowMain::islogin(const ScanRet ret)
 {
-    if (ret == ScanRet::SUCCESS && (bool)userinfo["auto_exit"] == true)
+    // Failure must not stop monitoring: in a live room the QR code may
+    // already have been used by someone else, the next code is the chance.
+    // Show it in the status bar instead of a modal dialog that blocks.
+    if (ret == ScanRet::FAILURE_1 || ret == ScanRet::FAILURE_2)
     {
-        exit(0);
+        statusBar()->showMessage(QStringLiteral("扫码失败，继续监视中..."), 3000);
+        return;
+    }
+    if (ret == ScanRet::SUCCESS)
+    {
+        if ((bool)userinfo["auto_exit"] == true)
+        {
+            exit(0);
+        }
+        pBtStop();
+        statusBar()->showMessage(QStringLiteral("扫码成功!"), 5000);
+        return;
     }
     pBtStop();
     SetWindowToFront();
@@ -329,22 +344,11 @@ void WindowMain::islogin(const ScanRet ret)
     };
     switch (ret)
     {
-    case ScanRet::UNKNOW:
-        break;
-    case ScanRet::FAILURE_1:
-        Show_QMessageBox("提示", "扫码失败!");
-        break;
-    case ScanRet::FAILURE_2:
-        Show_QMessageBox("提示", "扫码二次确认失败!");
-        break;
     case ScanRet::LIVESTOP:
         Show_QMessageBox("提示", "直播中断!");
         break;
     case ScanRet::STREAMERROR:
         Show_QMessageBox("提示", "直播流初始化失败!");
-        break;
-    case ScanRet::SUCCESS:
-        Show_QMessageBox("提示", "扫码成功!");
         break;
     default:
         break;

@@ -58,8 +58,15 @@ void QRCodeForScreen::LoginOfficial()
     uint8_t* mBuffer = new UCHAR[mBufferSize];
     while (m_stop.load())
     {
-        screenshotdxgi.getFrame(100);
-        screenshotdxgi.copyFrameToBuffer(&mBuffer, mBufferSize);
+        if (screenshotdxgi.getFrame(100) != 0)
+        {
+            continue;
+        }
+        if (!screenshotdxgi.copyFrameToBuffer(&mBuffer, mBufferSize))
+        {
+            screenshotdxgi.doneWithFrame();
+            continue;
+        }
         cv::Mat img = cv::Mat(h, w, CV_8UC4, mBuffer).clone();
 #ifndef SHOW
         cv::imshow("Video_Stream", img);
@@ -101,7 +108,11 @@ void QRCodeForScreen::LoginOfficial()
                     nlohmann::json config = nlohmann::json::parse(m_config->getConfig());
                     if (config["auto_login"])
                     {
-                        continueLastLogin();
+                        if (!continueLastLogin())
+                        {
+                            mtx.unlock();
+                            return;
+                        }
                     }
                     else
                     {
@@ -110,7 +121,10 @@ void QRCodeForScreen::LoginOfficial()
                 }
                 else
                 {
+                    // QR already used / expired: keep monitoring for the next one.
                     emit loginResults(ScanRet::FAILURE_1);
+                    mtx.unlock();
+                    return;
                 }
                 stop();
                 mtx.unlock();
@@ -135,8 +149,15 @@ void QRCodeForScreen::LoginBH3BiliBili()
     uint8_t* mBuffer = new UCHAR[mBufferSize];
     while (m_stop.load())
     {
-        screenshotdxgi.getFrame(100);
-        screenshotdxgi.copyFrameToBuffer(&mBuffer, mBufferSize);
+        if (screenshotdxgi.getFrame(100) != 0)
+        {
+            continue;
+        }
+        if (!screenshotdxgi.copyFrameToBuffer(&mBuffer, mBufferSize))
+        {
+            screenshotdxgi.doneWithFrame();
+            continue;
+        }
         cv::Mat img = cv::Mat(h, w, CV_8UC4, mBuffer).clone();
 #ifndef SHOW
         cv::imshow("Video_Stream", img);
@@ -174,7 +195,11 @@ void QRCodeForScreen::LoginBH3BiliBili()
                     nlohmann::json config = nlohmann::json::parse(m_config->getConfig());
                     if (config["auto_login"])
                     {
-                        continueLastLogin();
+                        if (!continueLastLogin())
+                        {
+                            mtx.unlock();
+                            return;
+                        }
                     }
                     else
                     {
@@ -183,7 +208,10 @@ void QRCodeForScreen::LoginBH3BiliBili()
                 }
                 else
                 {
+                    // QR already used / expired: keep monitoring for the next one.
                     emit loginResults(ScanRet::FAILURE_1);
+                    mtx.unlock();
+                    return;
                 }
                 stop();
                 mtx.unlock();
@@ -194,7 +222,7 @@ void QRCodeForScreen::LoginBH3BiliBili()
     delete[] mBuffer;
 }
 
-void QRCodeForScreen::continueLastLogin()
+bool QRCodeForScreen::continueLastLogin()
 {
     switch (servertype)
     {
@@ -204,26 +232,24 @@ void QRCodeForScreen::continueLastLogin()
         if (!QRCodeLogin<QRLoginAction::Scan>(stoken, mid, passportUrl))
         {
             Q_EMIT loginResults(ScanRet::FAILURE_2);
-            break;
+            return false;
         }
         if (QRCodeLogin<QRLoginAction::Confirm>(stoken, mid, passportUrl))
         {
             Q_EMIT loginResults(ScanRet::SUCCESS);
+            return true;
         }
-        else
-        {
-            Q_EMIT loginResults(ScanRet::FAILURE_2);
-        }
+        Q_EMIT loginResults(ScanRet::FAILURE_2);
+        return false;
     }
-    break;
     case BH3_BiliBili:
     {
         ret = scanConfirm(lastTicket, uid, stoken, m_name);
         Q_EMIT loginResults(ret);
+        return ret == ScanRet::SUCCESS;
     }
-    break;
     default:
-        break;
+        return false;
     }
 }
 

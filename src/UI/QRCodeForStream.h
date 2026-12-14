@@ -39,7 +39,7 @@ public:
     auto init() -> bool;
     void run();
     void stop();
-    void continueLastLogin();
+    bool continueLastLogin();
 
 Q_SIGNALS:
     void loginResults(const ScanRet ret);
@@ -67,4 +67,8 @@ private:
     const int threadNumber{ 2 };
     QThreadPool threadPool;
     std::atomic<bool> m_stop;
+    std::atomic<bool> m_scanBusy{ false };
+    std::atomic<long long> m_lastScanMs{ 0 };
+    std::string m_failedTicket;
+    long long m_failedAtMs{ 0 };
 };
