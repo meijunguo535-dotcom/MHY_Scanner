@@ -245,6 +245,10 @@ public:
 
     bool copyFrameToBuffer(BYTE** buffer, long bufferSize)
     {
+        if (!m_AcquiredDesktopImage || !buffer || !*buffer)
+        {
+            return false;
+        }
         HRESULT hr;
         ID3D11DeviceContext* context;
         m_Device->GetImmediateContext(&context);

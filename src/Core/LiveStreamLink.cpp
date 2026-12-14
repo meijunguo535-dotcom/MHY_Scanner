@@ -77,7 +77,7 @@ std::string LiveBili::GetLinkByRealRoomID(const std::string& realRoomID)
         device_name:VTR-AL00
         dolby:1
 #endif
-        { "format", "0,2" },
+        { "format", "0" },
 #if 0
         free_type:0
         http:1
@@ -93,8 +93,8 @@ std::string LiveBili::GetLinkByRealRoomID(const std::string& realRoomID)
         {"platform", "h5" },
         play_type:0
 #endif
-        { "protocol", "0,1" },
-        { "qn", "10000" },
+        { "protocol", "0" },
+        { "qn", "400" },
         { "room_id", realRoomID },
 #if 0
         s_locale:zh_CN
@@ -121,15 +121,35 @@ std::string LiveBili::GetStreamUrl(const cpr::Parameters param)
         const auto& data = playInfo["data"];
         const auto& playurl_info = data["playurl_info"];
         const auto& playurl = playurl_info["playurl"];
-        const auto& stream = playurl["stream"][0];
-        const auto& format = stream["format"][0];
-        const auto& codec = format["codec"][0];
-
-        std::string base_url = codec["base_url"].get<std::string>();
-        std::string extra = codec["url_info"][0]["extra"].get<std::string>();
-        std::string host = codec["url_info"][0]["host"].get<std::string>();
-
-        return host + base_url + extra;
+        // Prefer FLV (http_stream) + AVC: lowest latency and fastest decode.
+        // The old code blindly took stream[0]/format[0]/codec[0], which can
+        // be HLS or HEVC and adds seconds of delay.
+        for (const auto& stream : playurl["stream"])
+        {
+            if (stream.value("protocol_name", "") != "http_stream")
+            {
+                continue;
+            }
+            for (const auto& format : stream["format"])
+            {
+                if (format.value("format_name", "") != "flv")
+                {
+                    continue;
+                }
+                for (const auto& codec : format["codec"])
+                {
+                    if (codec.value("codec_name", "") != "avc")
+                    {
+                        continue;
+                    }
+                    std::string base_url = codec["base_url"].get<std::string>();
+                    std::string extra = codec["url_info"][0]["extra"].get<std::string>();
+                    std::string host = codec["url_info"][0]["host"].get<std::string>();
+                    return host + base_url + extra;
+                }
+            }
+        }
+        return "";
     }
     catch (const nlohmann::json::exception& e)
     {
@@ -214,7 +234,16 @@ std::string LiveDouyin::GetStreamLinkFromResponse(const nlohmann::json& data)
                 std::string stream_data_str = doubleScreenStreams["stream_data"].get<std::string>();
                 auto streamData = nlohmann::json::parse(stream_data_str);
 
-                return streamData["data"]["origin"]["main"]["flv"].get<std::string>();
+                const auto& qualities = streamData["data"];
+                for (const char* q : { "hd", "origin", "uhd", "sd" })
+                {
+                    if (qualities.contains(q) && qualities[q].contains("main") &&
+                        qualities[q]["main"].contains("flv"))
+                    {
+                        return qualities[q]["main"]["flv"].get<std::string>();
+                    }
+                }
+                return "";
             }
         }
         if (stream_url.contains("live_core_sdk_data"))
@@ -223,7 +252,16 @@ std::string LiveDouyin::GetStreamLinkFromResponse(const nlohmann::json& data)
                 stream_url["live_core_sdk_data"]["pull_data"]["stream_data"].get<std::string>();
             auto streamData = nlohmann::json::parse(stream_data_str);
 
-            return streamData["data"]["origin"]["main"]["flv"].get<std::string>();
+            const auto& qualities = streamData["data"];
+                for (const char* q : { "hd", "origin", "uhd", "sd" })
+                {
+                    if (qualities.contains(q) && qualities[q].contains("main") &&
+                        qualities[q]["main"].contains("flv"))
+                    {
+                        return qualities[q]["main"]["flv"].get<std::string>();
+                    }
+                }
+                return "";
         }
 
         return "";
