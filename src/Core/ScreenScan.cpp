@@ -1,14 +1,16 @@
 ﻿#include "ScreenScan.h"
 
+#include <cmath>
+
 using cv::Mat;
 
 ScreenScan::ScreenScan()
 {
 	double zoom = getZoom();
-	m_width = GetSystemMetrics(SM_CXSCREEN) * (int)zoom;
-	m_height = GetSystemMetrics(SM_CYSCREEN) * (int)zoom;
+	m_width = static_cast<int>(std::lround(GetSystemMetrics(SM_CXSCREEN) * zoom));
+	m_height = static_cast<int>(std::lround(GetSystemMetrics(SM_CYSCREEN) * zoom));
 	m_screenshotData = new char[m_width * m_height * 4];
-	memset(m_screenshotData, 0, m_width);
+	memset(m_screenshotData, 0, m_width * m_height * 4);
 
 	// 获取屏幕 DC
 	m_screenDC = GetDC(NULL);
