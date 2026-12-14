@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <thread>
+#include <optional>
 
 #include <QFuture>
 #include <QtConcurrent/QtConcurrent>
@@ -52,22 +53,58 @@ void QRCodeForScreen::LoginOfficial()
     ScreenShotDXGI screenshotdxgi;
     int w{ 0 };
     int h{ 0 };
-    screenshotdxgi.InitDevice();
-    screenshotdxgi.InitDupl(0, w, h);
-    long mBufferSize = w * h * 4;
-    uint8_t* mBuffer = new UCHAR[mBufferSize];
+    // On laptops with hybrid graphics the display is often attached to the
+    // integrated GPU while DXGI duplication is created on the discrete GPU,
+    // so InitDupl/getFrame fail forever (the original crash). Fall back to
+    // plain GDI screenshots, which always work on the primary display.
+    bool useDxgi = screenshotdxgi.InitDevice() && screenshotdxgi.InitDupl(0, w, h) && w > 0 && h > 0;
+    long mBufferSize = useDxgi ? w * h * 4 : 0;
+    uint8_t* mBuffer = useDxgi ? new UCHAR[mBufferSize] : nullptr;
+    std::optional<ScreenScan> gdi;
+    int dxgiFailures = 0;
     while (m_stop.load())
     {
-        if (screenshotdxgi.getFrame(100) != 0)
+        cv::Mat img;
+        if (useDxgi)
         {
-            continue;
-        }
-        if (!screenshotdxgi.copyFrameToBuffer(&mBuffer, mBufferSize))
-        {
+            const int frameRet = screenshotdxgi.getFrame(100);
+            if (frameRet == 2)
+            {
+                // No desktop change within 100ms. If the QR code is already
+                // on a static screen this repeats forever, so after ~1s
+                // switch to GDI which can capture a static screen.
+                if (++dxgiFailures >= 10)
+                {
+                    useDxgi = false;
+                }
+                continue;
+            }
+            if (frameRet != 0 || !screenshotdxgi.copyFrameToBuffer(&mBuffer, mBufferSize))
+            {
+                screenshotdxgi.doneWithFrame();
+                if (++dxgiFailures >= 5)
+                {
+                    useDxgi = false;
+                }
+                continue;
+            }
+            dxgiFailures = 0;
+            img = cv::Mat(h, w, CV_8UC4, mBuffer).clone();
             screenshotdxgi.doneWithFrame();
+        }
+        else
+        {
+            if (!gdi)
+            {
+                gdi.emplace();
+            }
+            img = gdi->getScreenshot().clone();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (img.empty())
+        {
             continue;
         }
-        cv::Mat img = cv::Mat(h, w, CV_8UC4, mBuffer).clone();
 #ifndef SHOW
         cv::imshow("Video_Stream", img);
         cv::waitKey(1);
@@ -130,7 +167,6 @@ void QRCodeForScreen::LoginOfficial()
                 mtx.unlock();
             }
         });
-        screenshotdxgi.doneWithFrame();
     }
     delete[] mBuffer;
 }
@@ -143,22 +179,58 @@ void QRCodeForScreen::LoginBH3BiliBili()
     ScreenShotDXGI screenshotdxgi;
     int w{ 0 };
     int h{ 0 };
-    screenshotdxgi.InitDevice();
-    screenshotdxgi.InitDupl(0, w, h);
-    long mBufferSize = w * h * 4;
-    uint8_t* mBuffer = new UCHAR[mBufferSize];
+    // On laptops with hybrid graphics the display is often attached to the
+    // integrated GPU while DXGI duplication is created on the discrete GPU,
+    // so InitDupl/getFrame fail forever (the original crash). Fall back to
+    // plain GDI screenshots, which always work on the primary display.
+    bool useDxgi = screenshotdxgi.InitDevice() && screenshotdxgi.InitDupl(0, w, h) && w > 0 && h > 0;
+    long mBufferSize = useDxgi ? w * h * 4 : 0;
+    uint8_t* mBuffer = useDxgi ? new UCHAR[mBufferSize] : nullptr;
+    std::optional<ScreenScan> gdi;
+    int dxgiFailures = 0;
     while (m_stop.load())
     {
-        if (screenshotdxgi.getFrame(100) != 0)
+        cv::Mat img;
+        if (useDxgi)
         {
-            continue;
-        }
-        if (!screenshotdxgi.copyFrameToBuffer(&mBuffer, mBufferSize))
-        {
+            const int frameRet = screenshotdxgi.getFrame(100);
+            if (frameRet == 2)
+            {
+                // No desktop change within 100ms. If the QR code is already
+                // on a static screen this repeats forever, so after ~1s
+                // switch to GDI which can capture a static screen.
+                if (++dxgiFailures >= 10)
+                {
+                    useDxgi = false;
+                }
+                continue;
+            }
+            if (frameRet != 0 || !screenshotdxgi.copyFrameToBuffer(&mBuffer, mBufferSize))
+            {
+                screenshotdxgi.doneWithFrame();
+                if (++dxgiFailures >= 5)
+                {
+                    useDxgi = false;
+                }
+                continue;
+            }
+            dxgiFailures = 0;
+            img = cv::Mat(h, w, CV_8UC4, mBuffer).clone();
             screenshotdxgi.doneWithFrame();
+        }
+        else
+        {
+            if (!gdi)
+            {
+                gdi.emplace();
+            }
+            img = gdi->getScreenshot().clone();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (img.empty())
+        {
             continue;
         }
-        cv::Mat img = cv::Mat(h, w, CV_8UC4, mBuffer).clone();
 #ifndef SHOW
         cv::imshow("Video_Stream", img);
         cv::waitKey(1);
@@ -217,7 +289,6 @@ void QRCodeForScreen::LoginBH3BiliBili()
                 mtx.unlock();
             }
         });
-        screenshotdxgi.doneWithFrame();
     }
     delete[] mBuffer;
 }
